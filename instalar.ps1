@@ -14,9 +14,11 @@ function Principal {
     $ErrorActionPreference = 'Stop'
     $Base = if ($env:GUARDIAO_BOOTSTRAP_URL) { $env:GUARDIAO_BOOTSTRAP_URL } else { 'https://raw.githubusercontent.com/TudoParaOrg/guardiao-instalar/main' }
     $Distro = 'Ubuntu-24.04'
-    # Os padroes do .wslconfig; o teste os compara com [wsl] de config/instalar.toml.
-    $WslProcessadores = 4
+    # O padrao do .wslconfig; o teste o compara com [wsl] de config/instalar.toml. Sem `processors`:
+    # o WSL2 ve todos os nucleos, e o sandbox exige `cpus = 6` (config/guardiao.toml) — o
+    # `processors=4` o derrubou na prova de mao do Matheus (15/12/2026).
     $WslMemoria = '8GB'
+    $WslConfig = Join-Path $HOME '.wslconfig'
 
     function Linha([string]$Marca, [string]$Texto) { Write-Host "$Marca $Texto" }
     function Confirmar([string]$Pergunta) { (Read-Host "$Pergunta [s/N]") -match '^[sS]$' }
@@ -91,14 +93,24 @@ function Principal {
         },
         [ordered]@{
             Id = 'usuario'; Admin = $false; Confirmar = $true
-            Mostra = 'useradd -m -G sudo -s /bin/bash <voce>, passwd <voce> e default=<voce> no /etc/wsl.conf'
+            Mostra = 'o usuario uid 1000 que o Ubuntu ja criou (ou useradd -m -G sudo -s /bin/bash <voce> e passwd <voce>) e default=<voce> no /etc/wsl.conf'
             Frase = 'sem o usuario Linux nao da para seguir'
             Feita = { NoUbuntu @('sh', '-c', 'grep -q "^default=" /etc/wsl.conf && getent passwd 1000 >/dev/null') }
             Fazer = {
-                $Nome = Read-Host 'o seu usuario Linux (minusculas, sem espaco)'
-                if ($Nome -notmatch '^[a-z_][a-z0-9_-]{0,31}$') { return $false }
-                if (-not (NoUbuntu @('sh', '-c', "getent passwd $Nome >/dev/null || useradd -m -G sudo -s /bin/bash $Nome"))) { return $false }
-                if (-not (Interativo @('-d', $Distro, '-u', 'root', '--', 'passwd', $Nome))) { return $false }
+                # O `wsl --install` abre o Ubuntu, que ja cria o uid 1000 com senha (prova de mao do
+                # Matheus, 15/12/2026): esse usuario e aceito, sem criar um 2o nem pedir outra senha.
+                $Existente = (& wsl.exe -d $Distro -u root -- sh -c 'getent passwd 1000 | cut -d: -f1' | Out-String).Trim()
+                if ($Existente -match '^[a-z_][a-z0-9_-]{0,31}$') {
+                    Linha '->' "o Ubuntu ja tem o usuario $Existente (uid 1000): uso ele"
+                    $Nome = $Existente
+                    # o do Ubuntu ja vem no sudo; um criado a mao talvez nao (revisora do #960)
+                    if (-not (NoUbuntu @('usermod', '-aG', 'sudo', $Nome))) { return $false }
+                } else {
+                    $Nome = Read-Host 'o seu usuario Linux (minusculas, sem espaco)'
+                    if ($Nome -notmatch '^[a-z_][a-z0-9_-]{0,31}$') { return $false }
+                    if (-not (NoUbuntu @('sh', '-c', "getent passwd $Nome >/dev/null || useradd -m -G sudo -s /bin/bash $Nome"))) { return $false }
+                    if (-not (Interativo @('-d', $Distro, '-u', 'root', '--', 'passwd', $Nome))) { return $false }
+                }
                 $Ok = NoUbuntu @('sh', '-c', "printf '[user]\ndefault=$Nome\n' >> /etc/wsl.conf")
                 # o `default=` so vale depois de reiniciar a distro: sem isto o instalador rodaria como root
                 Reiniciar
@@ -107,11 +119,19 @@ function Principal {
         },
         [ordered]@{
             Id = 'recursos'; Admin = $false; Confirmar = $true
-            Mostra = "[wsl2] processors=$WslProcessadores memory=$WslMemoria em ~\.wslconfig e wsl.exe --shutdown"
+            Mostra = "[wsl2] memory=$WslMemoria em ~\.wslconfig (sem processors: o sandbox pede 6 nucleos) e wsl.exe --shutdown"
             Frase = 'sem o .wslconfig o WSL usa o padrao do Windows'
-            Feita = { Test-Path (Join-Path $HOME '.wslconfig') }
+            # Feita: o arquivo existe e NAO limita os nucleos (o `processors=` velho e refeito).
+            Feita = { (Test-Path $WslConfig) -and -not (Select-String -Path $WslConfig -Pattern '^\s*processors\s*=' -Quiet) }
             Fazer = {
-                Set-Content -Path (Join-Path $HOME '.wslconfig') -Value "[wsl2]`nprocessors=$WslProcessadores`nmemory=$WslMemoria`n"
+                if (Test-Path $WslConfig) {
+                    # So tira a linha `processors=`; o resto do arquivo de quem instala fica.
+                    $Linhas = @(Get-Content -Path $WslConfig -Encoding UTF8 | Where-Object { $_ -notmatch '^\s*processors\s*=' })
+                    # UTF-8 sem BOM: no PS 5.1 o `Set-Content` grava ANSI e troca acento (revisora do #956)
+                    [IO.File]::WriteAllLines($WslConfig, [string[]]$Linhas, (New-Object Text.UTF8Encoding $false))
+                } else {
+                    Set-Content -Path $WslConfig -Value "[wsl2]`nmemory=$WslMemoria`n"
+                }
                 & wsl.exe --shutdown | Out-Host
                 return $true
             }
