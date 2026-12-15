@@ -32,8 +32,17 @@ function Principal {
         return ($Processo.ExitCode -eq 0)
     }
     function UbuntuPresente {
-        $Lista = (& wsl.exe --list --quiet 2>$null) -replace "`0", ''
-        return [bool]($Lista -contains $Distro)
+        # Sem WSL, o `wsl.exe` escreve no stderr; com `ErrorActionPreference = Stop` o PowerShell 5.1
+        # transforma o `2>$null` em erro que PARA o script (medido no dockur/windows, 14/12/2026).
+        $Anterior = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $Lista = (& wsl.exe --list --quiet 2>$null) -replace "`0", ''
+            $Codigo = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $Anterior
+        }
+        return [bool]($Codigo -eq 0 -and $Lista -contains $Distro)
     }
     function Reiniciar { & wsl.exe --terminate $Distro | Out-Host }
 
@@ -58,7 +67,7 @@ function Principal {
         [ordered]@{
             Id = 'wsl'; Admin = $true; Confirmar = $true
             Mostra = "wsl.exe --install -d $Distro"
-            Frase = 'o WSL ainda nao terminou: reinicie e cole a mesma linha de novo (ou o administrador foi negado)'
+            Frase = 'o WSL ainda nao terminou: reinicie e cole a mesma linha de novo. Se ja reiniciou e voltou aqui, rode "wsl.exe --install -d Ubuntu-24.04" para ver o erro (virtualizacao desligada na BIOS ou, numa VM, sem virtualizacao aninhada) e avise um dono'
             Feita = { UbuntuPresente }
             Fazer = {
                 try {
@@ -123,6 +132,8 @@ function Principal {
     )
 
     foreach ($e in $Etapas) {
+        # a conferencia do WSL leva ~1 min calada (medido no dockur/windows): diz o que esta fazendo
+        Linha '–' "conferindo $($e.Id)..."
         if (& $e.Feita) {
             Linha '✓' $e.Id
             continue
