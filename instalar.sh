@@ -40,11 +40,29 @@ principal() {
     esac
   }
 
+  # 20.12, piso do macOS (dono, 15/12/2026: "pode ser esse sim"): o `readlink -f` do atalho so
+  # existe a partir do 12.3. Bash puro: o macOS nao tem `sort -V`.
+  PISO_MACOS="12.3"
+  macos_no_piso() {
+    local maior menor piso_maior piso_menor
+    IFS=. read -r maior menor _ <<<"$1"
+    IFS=. read -r piso_maior piso_menor <<<"$PISO_MACOS"
+    [[ "$maior" =~ ^[0-9]+$ ]] || return 1
+    [[ "${menor:-0}" =~ ^[0-9]+$ ]] || menor=0
+    ((maior > piso_maior || (maior == piso_maior && ${menor:-0} >= piso_menor)))
+  }
+
   sistema_suportado() {
     case "$(distro)" in
       arch | debian) linha "✓" "sistema: $(distro)" ;;
       macos)
-        linha "✗" "sistema: macOS — o caminho do Mac ainda nao esta pronto; avise um dono"
+        local versao
+        versao=$(sw_vers -productVersion 2>/dev/null || echo "?")
+        if ! macos_no_piso "$versao"; then
+          linha "✗" "sistema: macOS $versao, abaixo do piso $PISO_MACOS (o atalho precisa do readlink -f): atualize o macOS"
+          exit 3
+        fi
+        linha "✗" "sistema: macOS $versao — o caminho do Mac ainda nao esta pronto; avise um dono"
         exit 3
         ;;
       *)
